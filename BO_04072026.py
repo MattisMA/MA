@@ -57,9 +57,9 @@ def save_checkpoint(X, Y, hv_history, t_iter, reactor, params, filename):
     df = pd.DataFrame(np.hstack([pareto_X, pareto_PPO_final, pareto_Y]), columns=col_x + col_y)
 
     df_hv = pd.DataFrame({
-        "Iteration": range(1, len(hv_history) + 1),
+        "Iteration": range(len(hv_history)),
         "Hypervolume": hv_history,
-        "Duration [s]": t_iter,
+        "Duration [s]": [np.nan]*(len(hv_history) - len(t_iter)) + list(t_iter),
     })
 
     with pd.ExcelWriter(filename) as writer:
@@ -155,6 +155,30 @@ min_pareto_points = 50
 #maximum amount of iterations
 max_bo = 5000
 
+#Pareto front and hypervolume from the simulated data==========================================================================================
+def pareto_front(Y):
+    Y_t = torch.tensor(Y, dtype=torch.double)
+    Y_obj = Y_t[:, :3]                                              #STY, TON_E, TON_COF
+    g_warped = -torch.log(torch.clamp(1 - Y_t[:, 3], min=1e-12))    #g = -log(1 - X_PPO)
+
+    #ensuring conversion constraint while determining points of pareto frontier
+    feasible_mask = (g_warped >= X_TARGET_WARPED)
+    if feasible_mask.sum() > 0:
+        pareto_mask = torch.zeros(len(Y_t), dtype=torch.bool)
+        feasible_idx = feasible_mask.nonzero(as_tuple=True)[0]
+        local_pareto = is_non_dominated(Y_obj[feasible_mask])
+        pareto_mask[feasible_idx[local_pareto]] = True
+    else:
+        pareto_mask = is_non_dominated(Y_obj)
+
+    pareto_Y_obj = Y_obj[pareto_mask]
+    current_hv = float(Hypervolume(ref_point_hv).compute(pareto_Y_obj))
+    return pareto_Y_obj, int(pareto_mask.sum()), current_hv
+
+pareto_Y_obj, n_pareto, current_hv = pareto_front(Y)
+if len(hv_history) == it:           #HV of the current data not yet stored (fresh start)
+    hv_history.append(current_hv)
+
 #Bayesian Optimization loop=====================================================================================================================================================
 prev_state = None
 while it < max_bo:
@@ -169,10 +193,6 @@ while it < max_bo:
     #warping the conversion constraint to ensure that the GP model can handle the constraint properly
     g_warped = -torch.log(torch.clamp(1 - train_y[:, 3], min=1e-12))
     train_y = torch.cat([train_y[:, :3], g_warped.unsqueeze(-1)], dim=-1)
-
-    train_y_objectives = train_y[:, :3]    #STY, TON_E, TON_COF
-    train_y_constraint = train_y[:, 3:4]   #g = -log(1 - X_PPO)
-        
     
     #boundaries transformed into log10
     bounds = torch.tensor(bounds_log,dtype=torch.double)
@@ -197,26 +217,6 @@ while it < max_bo:
 
     prev_state = model.state_dict()
 
-    #ensuring conversion constraint while determining points of pareto frontier
-    feasible_mask = (train_y_constraint[:, 0] >= X_TARGET_WARPED)
-
-    if feasible_mask.sum() > 0:
-        pareto_mask_full = torch.zeros(len(train_y), dtype=torch.bool)
-        feasible_idx = feasible_mask.nonzero(as_tuple=True)[0]
-        local_pareto = is_non_dominated(train_y_objectives[feasible_mask])
-        pareto_mask_full[feasible_idx[local_pareto]] = True
-    else:
-        pareto_mask_full = is_non_dominated(train_y_objectives)
-
-    pareto_Y_obj = train_y_objectives[pareto_mask_full]
-    n_pareto = int(pareto_mask_full.sum())
-
-    #hypervolume calculation
-    ref_point_acq = infer_reference_point(pareto_Y_obj).to(device) #ref_point_hv.to(device)
-    hv = Hypervolume(ref_point_hv)
-    current_hv = hv.compute(pareto_Y_obj)                                       #current hypervolume of pareto points
-    hv_history.append(float(current_hv))                                        #history for stopping criterium 1
-
     #GP model transformed to GPU for AF-----------------------------------------------------------------------------------------------------------------------------------------------------------------------
     model_gpu = model.to(device)
     bounds_gpu = bounds.to(device)
@@ -226,8 +226,9 @@ while it < max_bo:
 
     #qEHVI
     tehvi = time.perf_counter()
+    ref_point_ac = infer_reference_point(pareto_Y_obj).to(device)
     partitioning = FastNondominatedPartitioning(
-        ref_point=ref_point_acq,
+        ref_point = ref_point_ac,
         Y=pareto_Y_obj.to(device),
     )
     qehvi = qLogExpectedHypervolumeImprovement(
@@ -270,6 +271,10 @@ while it < max_bo:
     if device.type == "cuda":
         torch.cuda.synchronize()
     t_iter.append(time.perf_counter() - t0)
+
+    #pareto front and hypervolume including the new candidate
+    pareto_Y_obj, n_pareto, current_hv = pareto_front(Y)
+    hv_history.append(current_hv)
 
     #Termination criteria---------------------------------------------------------------------------------------------------------------------------------------
     if len(hv_history) > hv_window:
