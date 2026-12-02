@@ -253,7 +253,7 @@ while it < max_bo:
         num_restarts=40,
         raw_samples=4096,
         gen_candidates=gen_candidates_torch,
-        options={"stopping_criterion_options": {"maxiter": 200}},
+        options={"stopping_criterion_options": {"maxiter": 200}, "init_batch_limit":8},
     )
     candidate = project_log10(candidate)
 
