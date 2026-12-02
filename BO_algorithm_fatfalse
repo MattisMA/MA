@@ -310,4 +310,4 @@ while it < max_bo:
     print(f"Iteration {it+1} complete")
     print(f"Pareto-Punkte: {n_pareto}")
     print("=====================================================================================")
-    it += 1proje
+    it += 1
