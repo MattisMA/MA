@@ -18,7 +18,7 @@ from scipy.stats import qmc
 from botorch.models.transforms.input import Normalize
 from botorch.models.transforms.outcome import Standardize
 from botorch.utils.multi_objective.hypervolume import infer_reference_point
-from botorch import gen_candidates_scipy, gen_candidates_torch
+from botorch import gen_candidates_torch
 from batch_reactor_GluDH import Reactor
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -129,7 +129,7 @@ if os.path.exists(STATE_FILE):
     print(f"Resuming from checkpoint at iteration {it}")
 else:
     lhs = qmc.scale(qmc.LatinHypercube(d=d, scramble=True, seed=1).random(N_INIT), LOWER, UPPER)
-    X = project_(torch.tensor(np.(lhs), dtype=torch.double)).numpy()
+    X = project_log10(torch.tensor(np.(lhs), dtype=torch.double)).numpy()
     X_real = 10.0**X
     Y = np.array([reactor.simulate(row) for row in X_real])
 
@@ -254,7 +254,7 @@ while it < max_bo:
         gen_candidates=gen_candidates_torch,
         options={"stopping_criterion_options": {"maxiter": 200}},
     )
-    candidate = project_(candidate)
+    candidate = project_log10(candidate)
 
     if device.type == "cuda":
         torch.cuda.synchronize()
